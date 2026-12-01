@@ -5,6 +5,7 @@ Layout (default ``~/.config/mailabruf``)::
 
     config.toml              optional, [defaults] target_dir / state_dir
     accounts/<name>.toml     one file per mailbox
+    credentials/<name>.toml  optional, username/password for the mailbox (chmod 600)
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ _ACCOUNT_KEYS = {
     "exclude_folders": "list of strings",
     "timeout": "number",
 }
+_CREDENTIAL_KEYS = {"username", "password"}
 
 
 class ConfigError(Exception):
@@ -115,11 +117,11 @@ def load_config(config_dir: Path | None = None) -> Config:
     warnings = []
     accounts = {}
     for path in files:
-        if warning := _permission_warning(path):
+        data = _read_toml(path)
+        if "password" in data and (warning := _permission_warning(path)):
             warnings.append(warning)
-        accounts[path.stem] = _parse_account(
-            path.stem, _read_toml(path), path, config_dir, default_target
-        )
+        data = _merge_credentials(data, path, config_dir / "credentials" / path.name)
+        accounts[path.stem] = _parse_account(path.stem, data, path, config_dir, default_target)
     return Config(config_dir=config_dir, state_dir=state_dir, accounts=accounts, warnings=warnings)
 
 
@@ -131,7 +133,10 @@ def _parse_account(
         _check_type(path, key, value, _ACCOUNT_KEYS[key])
     for key in ("host", "username", "password"):
         if not data.get(key):
-            raise ConfigError(f"{path}: missing required key '{key}'")
+            raise ConfigError(
+                f"{path}: missing required key '{key}' "
+                f"(set it here or in credentials/{path.name})"
+            )
 
     if "target_dir" in data:
         target_dir = _resolve_path(data["target_dir"], config_dir)
@@ -169,6 +174,21 @@ def _parse_account(
         exclude_folders=tuple(data.get("exclude_folders", ())),
         timeout=timeout,
     )
+
+
+def _merge_credentials(data: dict, account_path: Path, cred_path: Path) -> dict:
+    """Add username/password from credentials/<name>.toml, if that file exists."""
+    if not cred_path.exists():
+        return data
+    if warning := _permission_warning(cred_path):
+        raise ConfigError(warning)
+    creds = _read_toml(cred_path)
+    _reject_unknown(cred_path, creds, _CREDENTIAL_KEYS)
+    for key, value in creds.items():
+        _check_type(cred_path, key, value, "string")
+        if key in data:
+            raise ConfigError(f"'{key}' is set in both {account_path} and {cred_path}; keep only one")
+    return {**data, **creds}
 
 
 def _read_toml(path: Path) -> dict:

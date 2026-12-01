@@ -1,5 +1,7 @@
-# Copy to ~/.config/mailabruf/accounts/<name>.toml and run: chmod 600 <file>
+# Copy to ~/.config/mailabruf/accounts/<name>.toml
 # The file name (without .toml) is the account name used on the command line.
+# username/password: preferably in ~/.config/mailabruf/credentials/<name>.toml (chmod 600),
+# see example-credentials.toml; then delete both lines here.
 
 host = "imap.strato.de"
 port = 993                     # IMAPS; for STARTTLS use: port = 143, ssl = false, starttls = true

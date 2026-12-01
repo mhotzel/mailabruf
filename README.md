@@ -76,19 +76,29 @@ Die Konfiguration liegt in `~/.config/mailabruf/`. Mit `--config-dir` lässt sic
 ```
 ~/.config/mailabruf/
 ├── config.toml           # optional, globale Vorgaben
-└── accounts/
-    ├── privat.toml       # ein Postfach = eine Datei; Dateiname = Kontoname
+├── accounts/
+│   ├── privat.toml       # ein Postfach = eine Datei; Dateiname = Kontoname
+│   └── firma.toml
+└── credentials/
+    ├── privat.toml       # Benutzername und Passwort zum gleichnamigen Konto (chmod 600)
     └── firma.toml
 ```
 
 ```sh
-mkdir -p ~/.config/mailabruf/accounts
+mkdir -p ~/.config/mailabruf/accounts ~/.config/mailabruf/credentials
+chmod 700 ~/.config/mailabruf/credentials
 cp contrib/example-account.toml ~/.config/mailabruf/accounts/privat.toml
-chmod 600 ~/.config/mailabruf/accounts/privat.toml
-$EDITOR ~/.config/mailabruf/accounts/privat.toml
+cp contrib/example-credentials.toml ~/.config/mailabruf/credentials/privat.toml
+chmod 600 ~/.config/mailabruf/credentials/privat.toml
+$EDITOR ~/.config/mailabruf/accounts/privat.toml       # Server, Ordner, Zielordner
+$EDITOR ~/.config/mailabruf/credentials/privat.toml    # Benutzername, Passwort
 ```
 
-Vorlagen: [`contrib/example-account.toml`](contrib/example-account.toml) und [`contrib/config.toml`](contrib/config.toml). Das Passwort steht im Klartext in der Kontodatei. Ist die Datei für andere Benutzer lesbar, gibt das Programm eine Warnung aus.
+Vorlagen: [`contrib/example-account.toml`](contrib/example-account.toml), [`contrib/example-credentials.toml`](contrib/example-credentials.toml) und [`contrib/config.toml`](contrib/config.toml).
+
+**Zugangsdaten getrennt ablegen:** Benutzername und Passwort stehen in `credentials/<konto>.toml`, alle übrigen Einstellungen in `accounts/<konto>.toml`. So kannst du die Kontodatei ansehen, bearbeiten oder weitergeben, ohne das Passwort offenzulegen. Die Zugangsdatei darf nur `username` und `password` enthalten. Ist sie für andere Benutzer lesbar, bricht das Programm mit einem Fehler ab (Exit-Code 2). Steht derselbe Schlüssel in beiden Dateien, ist das ebenfalls ein Fehler.
+
+Das Passwort steht auch in der Zugangsdatei im Klartext, aber nur für dich lesbar. Ältere Konfigurationen mit `username` und `password` direkt in der Kontodatei funktionieren weiter. Dann warnt das Programm, wenn die Kontodatei für andere lesbar ist.
 
 ## Benutzung
 
