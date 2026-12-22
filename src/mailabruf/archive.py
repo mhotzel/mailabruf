@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from mailabruf import mailinfo, storage
+from mailabruf import mailinfo, storage, suspicion
 from mailabruf.config import Account
 from mailabruf.index import IndexEntry, write_index
 from mailabruf.output import Output
@@ -46,10 +46,10 @@ def pdf_unavailable() -> str | None:
     return None
 
 
-def render_pdf(data: bytes, target: Path) -> None:
+def render_pdf(data: bytes, target: Path, warning: str) -> None:
     from mailabruf.pdf import render_pdf as render
 
-    render(data, target)
+    render(data, target, warning)
 
 
 def update_archive(
@@ -67,6 +67,7 @@ def update_archive(
     """
     result = ArchiveResult()
     _backfill_summaries(state, out)
+    _assess_messages(account, state, out)
     messages = [m for m in state.saved_messages() if Path(m.path).exists()]
 
     pending = [m for m in messages if _needs_pdf(m, retry_failed, force)]
@@ -78,7 +79,7 @@ def update_archive(
     for number, message in enumerate(pending, 1):
         eml = Path(message.path)
         try:
-            render_pdf(eml.read_bytes(), eml.with_suffix(".pdf"))
+            render_pdf(eml.read_bytes(), eml.with_suffix(".pdf"), message.suspicion or "")
         except Exception as exc:  # WeasyPrint can fail in many ways on odd mails
             state.set_pdf_status(message.key, "error", f"{type(exc).__name__}: {exc}")
             result.pdf_failed += 1
@@ -115,6 +116,26 @@ def _backfill_summaries(state: State, out: Output) -> None:
         state.set_summary(key, storage.received_from_filename(eml.name), summary)
 
 
+def _assess_messages(account: Account, state: State, out: Output) -> None:
+    """Look for signs of spam in new messages, or in all after a change of the rules."""
+    fingerprint = suspicion.fingerprint(account)
+    kept_by_user = state.moved_ids()
+    verdicts = []
+    for key, path, message_id in state.unassessed(fingerprint):
+        try:
+            header = mailinfo.read_header_bytes(Path(path))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            out.warning(f"cannot read {path}: {exc.strerror}")
+            continue
+        # The user has moved these back from the spam folder.
+        trusted = message_id in kept_by_user
+        verdicts.append((key, "" if trusted else suspicion.assess(header, account).text))
+    if verdicts:
+        state.set_suspicions(verdicts, fingerprint)
+
+
 def folder_label(account: Account, message: SavedMessage) -> str:
     """Folder as shown to the user, subfolders separated by "/"."""
     try:
@@ -134,4 +155,5 @@ def _index_entry(account: Account, message: SavedMessage) -> IndexEntry:
         recipients=message.recipients or "",
         eml=eml,
         pdf=pdf if message.pdf_status == "ok" and pdf.exists() else None,
+        suspicion=message.suspicion or "",
     )

@@ -125,7 +125,7 @@ def test_failed_pdf_is_only_retried_by_render(account, server, out, tmp_path, mo
     server.add_folder("INBOX")
     server.add_message("INBOX", 1, make_message("one", "<1@example.org>"))
 
-    def broken(data, target):
+    def broken(*args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr("mailabruf.archive.render_pdf", broken)

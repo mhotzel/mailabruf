@@ -22,6 +22,7 @@ class IndexEntry:
     recipients: str
     eml: Path
     pdf: Path | None
+    suspicion: str = ""
 
 
 def write_index(account_name: str, target_dir: Path, entries: list[IndexEntry]) -> Path:
@@ -35,11 +36,13 @@ def render_index(account_name: str, target_dir: Path, entries: list[IndexEntry])
     folders = sorted({e.folder for e in entries}, key=str.casefold)
     options = "".join(f'<option value="{_attr(f)}">{_esc(f)}</option>' for f in folders)
     rows = "\n".join(_row(e, target_dir) for e in entries)
+    suspicious = sum(bool(e.suspicion) for e in entries)
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     return (
         _TEMPLATE.replace("__TITLE__", _esc(f"Mail archive: {account_name}"))
         .replace("__GENERATED__", _esc(generated))
         .replace("__TOTAL__", str(len(entries)))
+        .replace("__SUSPICIOUS__", str(suspicious))
         .replace("__OPTIONS__", options)
         .replace("__ROWS__", rows)
     )
@@ -58,10 +61,13 @@ def _row(entry: IndexEntry, target_dir: Path) -> str:
     links = f'<a href="{_href(entry.eml, target_dir)}">EML</a>'
     if entry.pdf is not None:
         links += f' <a href="{_href(entry.pdf, target_dir)}" target="_blank">PDF</a>'
+    marker = ""
+    if entry.suspicion:
+        marker = f'<div class="warning">⚠ Suspicious: {_esc(entry.suspicion)}</div>'
     return (
-        f'<tr data-folder="{_attr(entry.folder)}">{date_cell}'
+        f'<tr data-folder="{_attr(entry.folder)}"{" data-suspicious" if marker else ""}>{date_cell}'
         f"<td>{_esc(entry.folder)}</td>"
-        f"<td>{_esc(entry.subject) or '<em>(no subject)</em>'}</td>"
+        f"<td>{_esc(entry.subject) or '<em>(no subject)</em>'}{marker}</td>"
         f"<td>{_esc(entry.sender)}</td>"
         f"<td>{_esc(entry.recipients)}</td>"
         f'<td class="links">{links}</td></tr>'
@@ -100,7 +106,8 @@ h1 { font-size: 20px; margin: 0 0 4px; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .controls input, .controls select { font: inherit; padding: 6px 8px; color: var(--fg); background: var(--bg);
        border: 1px solid var(--line); border-radius: 6px; }
-.controls input { flex: 1 1 260px; }
+.controls input[type="search"] { flex: 1 1 260px; }
+.controls label { align-self: center; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--line); }
 th { position: sticky; top: 0; background: var(--bg); cursor: pointer; user-select: none; white-space: nowrap; }
@@ -111,6 +118,8 @@ td:nth-child(1), td.links { white-space: nowrap; }
 td { overflow-wrap: anywhere; }
 td:nth-child(2) { overflow-wrap: normal; }
 a { color: var(--accent); }
+.warning { color: #c62828; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .warning { color: #ff8a80; } }
 </style>
 </head>
 <body>
@@ -119,6 +128,7 @@ a { color: var(--accent); }
 <div class="controls">
   <input id="search" type="search" placeholder="Search subject, sender, recipients …" autofocus>
   <select id="folder"><option value="">All folders</option>__OPTIONS__</select>
+  <label><input id="suspicious" type="checkbox"> ⚠ suspicious only (__SUSPICIOUS__)</label>
 </div>
 <table id="mails">
 <thead><tr>
@@ -136,6 +146,7 @@ __ROWS__
   const rows = Array.from(tbody.rows);
   const search = document.getElementById("search");
   const folder = document.getElementById("folder");
+  const suspicious = document.getElementById("suspicious");
   const count = document.getElementById("count");
   const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
 
@@ -145,6 +156,7 @@ __ROWS__
     let shown = 0;
     for (const row of rows) {
       const visible = (!selected || row.dataset.folder === selected) &&
+                      (!suspicious.checked || "suspicious" in row.dataset) &&
                       (!query || row.textContent.toLowerCase().includes(query));
       row.hidden = !visible;
       if (visible) shown++;
@@ -174,6 +186,7 @@ __ROWS__
 
   search.addEventListener("input", filter);
   folder.addEventListener("change", filter);
+  suspicious.addEventListener("change", filter);
   filter();
 })();
 </script>

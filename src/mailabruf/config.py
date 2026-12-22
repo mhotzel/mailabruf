@@ -31,6 +31,10 @@ _ACCOUNT_KEYS = {
     "enabled": "boolean",
     "exclude_folders": "list of strings",
     "timeout": "number",
+    "move_spam": "boolean",
+    "sync_spam": "boolean",
+    "spam_folder": "string",
+    "trusted_senders": "list of strings",
 }
 _CREDENTIAL_KEYS = {"username", "password"}
 
@@ -52,6 +56,10 @@ class Account:
     enabled: bool = True
     exclude_folders: tuple[str, ...] = ()
     timeout: float = 60.0
+    move_spam: bool = False
+    sync_spam: bool = False
+    spam_folder: str | None = None
+    trusted_senders: tuple[str, ...] = ()
 
 
 @dataclass
@@ -173,7 +181,20 @@ def _parse_account(
         enabled=data.get("enabled", True),
         exclude_folders=tuple(data.get("exclude_folders", ())),
         timeout=timeout,
+        move_spam=data.get("move_spam", False),
+        sync_spam=data.get("sync_spam", False),
+        spam_folder=data.get("spam_folder"),
+        trusted_senders=_trusted_senders(path, data.get("trusted_senders", ())),
     )
+
+
+def _trusted_senders(path: Path, entries: Iterable[str]) -> tuple[str, ...]:
+    for entry in entries:
+        if "@" not in entry or entry.endswith("@"):
+            raise ConfigError(
+                f"{path}: 'trusted_senders' needs addresses or domains like @example.org: {entry!r}"
+            )
+    return tuple(entries)
 
 
 def _merge_credentials(data: dict, account_path: Path, cred_path: Path) -> dict:

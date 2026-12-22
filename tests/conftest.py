@@ -28,6 +28,8 @@ class FakeServer:
         self.fetched: list[tuple[str, int]] = []
         self.fail_examine: set[str] = set()
         self.lose_connection_on: set[str] = set()
+        self.moves: list[tuple[str, list[int], str]] = []
+        self.move_error: Exception | None = None
 
     def add_folder(self, name: str, uidvalidity: int = 1, flags: tuple[str, ...] = ()) -> None:
         self.folders[name] = {"uidvalidity": uidvalidity, "messages": {}, "flags": frozenset(flags)}
@@ -61,6 +63,15 @@ class FakeConnection:
         self.selected = folder
         f = self.server.folders[folder]
         return f["uidvalidity"], len(f["messages"])
+
+    def move(self, folder, uidvalidity, uids, target):
+        if self.server.move_error:
+            raise self.server.move_error
+        assert self.server.folders[folder]["uidvalidity"] == uidvalidity
+        self.server.moves.append((folder, uids, target))
+        messages = self.server.folders[target]["messages"]
+        for uid in uids:
+            messages[max(messages, default=100) + 1] = self.server.folders[folder]["messages"].pop(uid)
 
     def search_uids(self):
         return sorted(self.server.folders[self.selected]["messages"])

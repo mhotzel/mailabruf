@@ -42,6 +42,11 @@ _STYLESHEET = """
   background: #f2f2f2 !important; border: 1px solid #ccc !important;
   padding: 6pt 8pt !important; margin: 0 0 10pt !important;
 }
+#mailabruf-warning {
+  font-family: sans-serif !important; font-size: 11pt !important; font-weight: bold !important;
+  color: #fff !important; background: #b00020 !important;
+  padding: 6pt 8pt !important; margin: 0 !important;
+}
 #mailabruf-header table { border-collapse: collapse; width: 100%; }
 #mailabruf-header th {
   text-align: left; vertical-align: top; white-space: nowrap; width: 1%;
@@ -74,18 +79,33 @@ class MailURLFetcher(URLFetcher):
         return super().fetch(url, headers)
 
 
-def render_pdf(data: bytes, target: Path) -> None:
+def render_pdf(data: bytes, target: Path, warning: str = "") -> None:
+    """``warning`` is shown at the top and turns off all links of the message."""
     global _css
     if _css is None:
         _css = CSS(string=_STYLESHEET)
     message = BytesParser(policy=policy.default).parsebytes(data)
-    document = HTML(string=build_html(message), url_fetcher=MailURLFetcher(content_parts(message)))
+    document = HTML(
+        string=build_html(message, warning), url_fetcher=MailURLFetcher(content_parts(message))
+    )
+    if warning:
+        _remove_links(document)
     storage.write_atomic(target, document.write_pdf(stylesheets=[_css]))
 
 
-def build_html(message: EmailMessage) -> str:
+def _remove_links(document: HTML) -> None:
+    for element in document.etree_element.iter():
+        if isinstance(element.tag, str) and element.tag.rpartition("}")[2] in ("a", "area"):
+            for name in [n for n in element.attrib if n.rpartition("}")[2] == "href"]:
+                del element.attrib[name]
+
+
+def build_html(message: EmailMessage, warning: str = "") -> str:
     body_part = _body_part(message)
     header = _header_html(message, body_part)
+    if warning:
+        text = html.escape(f"⚠ Suspicious message: {warning}. Links are turned off.")
+        header = f'<div id="mailabruf-warning">{text}</div>{header}'
     if body_part is None:
         return _page(header + "<p><em>(no text content)</em></p>")
     body = _text_content(body_part)

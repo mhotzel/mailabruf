@@ -17,3 +17,9 @@ target_dir = "~/Mail-Archiv/info"
 enabled = true                 # false: skipped by "mailabruf fetch" unless named explicitly
 exclude_folders = []           # e.g. ["Spam", "Papierkorb"]
 timeout = 60                   # seconds
+
+# Spam (see README, "Spam und Phishing"); the spam folder has to be in exclude_folders
+move_spam = false              # true: move certain spam from INBOX to the spam folder ON THE SERVER
+sync_spam = false              # true: take archived messages out of the archive once they are in the spam folder
+# spam_folder = "Spam"         # default: the folder marked as such by the server, else "Spam" or "Junk"
+trusted_senders = []           # never suspicious, e.g. ["me@example.org", "@example.com"]

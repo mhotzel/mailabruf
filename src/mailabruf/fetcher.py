@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from mailabruf import mailinfo, search, storage
+from mailabruf import mailinfo, search, spam, storage
 from mailabruf.archive import ArchiveResult, folder_label, update_archive
 from mailabruf.config import Account
 from mailabruf.imap_client import Connection, ConnectionLost, Folder, ImapError
@@ -26,6 +26,7 @@ class FolderResult:
     new: int = 0
     duplicate: int = 0
     errors: int = 0
+    spam: int = 0  # moved to the spam folder instead of being saved
 
 
 @dataclass
@@ -37,6 +38,7 @@ class AccountResult:
     seconds: float = 0.0
     archive: ArchiveResult | None = None
     indexed: int = 0  # messages added to the search index
+    quarantined: int = 0  # archived messages that turned out to be spam
 
     @property
     def new(self) -> int:
@@ -51,6 +53,10 @@ class AccountResult:
         return sum(f.errors for f in self.folders)
 
     @property
+    def spam(self) -> int:
+        return sum(f.spam for f in self.folders)
+
+    @property
     def failed(self) -> bool:
         archive_failed = self.archive is not None and (
             self.archive.pdf_failed > 0 or self.archive.pdf_unavailable is not None
@@ -58,8 +64,9 @@ class AccountResult:
         return self.error is not None or self.errors > 0 or archive_failed
 
 
-def format_counts(new: int, duplicate: int, errors: int) -> str:
-    return f"{new} new, {duplicate} duplicate, {errors} errors"
+def format_counts(counts: FolderResult | AccountResult) -> str:
+    text = f"{counts.new} new, {counts.duplicate} duplicate, {counts.errors} errors"
+    return text + (f", {counts.spam} spam" if counts.spam else "")
 
 
 @contextmanager
@@ -81,9 +88,13 @@ def fetch_account(
     out: Output,
     *,
     dry_run: bool = False,
+    recheck_inbox: bool = False,
     connection_factory: Callable[[Account], Connection] = Connection,
 ) -> AccountResult:
-    """Download new messages, then update PDFs, index.html and the search index."""
+    """Download new messages, then update PDFs, index.html and the search index.
+
+    ``recheck_inbox``: also move spam that is already archived but still in the inbox.
+    """
     result = AccountResult(account.name)
     started = time.monotonic()
     with account_lock(state_dir, account) as acquired:
@@ -95,16 +106,27 @@ def fetch_account(
                 try:
                     with connection_factory(account) as conn:
                         seen_ids: set[str] = set()
-                        for folder in conn.list_folders():
+                        folders = conn.list_folders()
+                        spam_folder = _spam_folder(account, folders, out)
+                        for folder in folders:
                             if not folder.selectable or _excluded(account, folder):
                                 continue
                             result.folders.append(
-                                _fetch_folder(conn, state, account, folder, out, dry_run, seen_ids)
+                                _fetch_folder(
+                                    conn, state, account, folder, out, dry_run, seen_ids,
+                                    spam_folder, recheck_inbox,
+                                )
+                            )
+                        if account.sync_spam and spam_folder and not dry_run:
+                            result.quarantined = spam.quarantine_spam(
+                                conn, state, account, folders, spam_folder, out
                             )
                 except ImapError as exc:
                     result.error = str(exc)
                 # Runs without a connection, also after IMAP errors.
                 if not dry_run:
+                    if account.sync_spam:
+                        spam.purge_quarantine(state)
                     result.archive = update_archive(account, state, out)
                     _update_search(account, state, state_dir, out, result)
         except (OSError, sqlite3.Error) as exc:
@@ -172,6 +194,7 @@ def _update_search(
             subject=m.subject or "",
             sender=m.sender or "",
             recipients=m.recipients or "",
+            suspicion=m.suspicion or "",
         )
         for m in state.saved_messages()
         if Path(m.path).exists()
@@ -181,6 +204,22 @@ def _update_search(
     except (OSError, sqlite3.Error) as exc:
         message = f"search index: {exc}"
         result.error = f"{result.error}; {message}" if result.error else message
+
+
+def _spam_folder(account: Account, folders: list[Folder], out: Output) -> Folder | None:
+    """Target for spam, or None if spam is not handled or cannot be."""
+    if not (account.move_spam or account.sync_spam):
+        return None
+    folder = spam.find_spam_folder(account, folders)
+    if folder is None:
+        out.warning(f"[{account.name}] no spam folder found, set 'spam_folder'")
+    elif not _excluded(account, folder):
+        out.warning(
+            f"[{account.name}] spam is not handled: add "
+            f"{storage.display_name(folder.name)!r} to 'exclude_folders'"
+        )
+        return None
+    return folder
 
 
 def _excluded(account: Account, folder: Folder) -> bool:
@@ -196,6 +235,8 @@ def _fetch_folder(
     out: Output,
     dry_run: bool,
     seen_ids: set[str],
+    spam_folder: Folder | None = None,
+    recheck_inbox: bool = False,
 ) -> FolderResult:
     display = storage.display_name(folder.name)
     prefix = f"[{account.name}] {display}"
@@ -217,6 +258,14 @@ def _fetch_folder(
             known = state.known_uids(folder.name, uidvalidity)
             new_uids = [uid for uid in conn.search_uids() if uid not in known]
         headers = conn.fetch_headers(new_uids) if new_uids else {}
+        if account.move_spam and spam_folder and exists and folder.name.upper() == "INBOX":
+            candidates = conn.fetch_headers(conn.search_uids()) if recheck_inbox else headers
+            moved = spam.move_spam(
+                conn, state, account, folder, uidvalidity, candidates, spam_folder, out,
+                dry_run=dry_run, include_archived=recheck_inbox,
+            )
+            result.spam = len(moved)
+            new_uids = [uid for uid in new_uids if uid not in moved]
     except ConnectionLost:
         raise
     except ImapError as exc:
@@ -232,7 +281,13 @@ def _fetch_folder(
             continue
         message_id = info.message_id
 
-        if message_id and (message_id in seen_ids or state.has_message_id(message_id)):
+        # Taken out of the archive as spam, but the user has moved it back.
+        returned = bool(message_id and state.quarantined(message_id))
+        if returned and not dry_run:
+            spam.release(state, message_id)
+        if message_id and not returned and (
+            message_id in seen_ids or state.has_message_id(message_id)
+        ):
             result.duplicate += 1
             out.detail(f"{prefix}: UID {uid} is a duplicate of {message_id}")
             if not dry_run:
@@ -263,8 +318,8 @@ def _fetch_folder(
         result.new += 1
         out.detail(f"{prefix}: saved {path}")
 
-    line = f"{prefix}: {format_counts(result.new, result.duplicate, result.errors)}"
-    if result.new or result.duplicate or result.errors:
+    line = f"{prefix}: {format_counts(result)}"
+    if result.new or result.duplicate or result.errors or result.spam:
         out.info(line)
     else:
         out.detail(line)

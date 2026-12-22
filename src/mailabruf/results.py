@@ -26,6 +26,8 @@ def format_hit(number: int, hit: Hit, color: bool) -> str:
         f"   {mark(hit.subject) or '(no subject)'}",
         f"   From: {hit.sender}",
     ]
+    if hit.suspicion:
+        lines.append(f"   ⚠ Suspicious: {hit.suspicion}")
     if hit.attachment is not None:
         lines.append(f"   Attachment: {mark(hit.attachment)}")
     if hit.snippet:
@@ -77,11 +79,14 @@ def _article(hit: Hit) -> str:
     attachment = ""
     if hit.attachment is not None:
         attachment = f"<p>Attachment: <strong>{_marked(hit.attachment)}</strong></p>"
+    warning = ""
+    if hit.suspicion:
+        warning = f'<p class="warning">⚠ Suspicious: {_esc(hit.suspicion)}</p>'
     return (
         f"<article><h2>{title}</h2>"
         f'<p class="meta">{_date(hit)} · {_esc(hit.account)} · {_esc(hit.folder)} · {links}</p>'
         f'<p class="meta">{_esc(hit.sender)} → {_esc(hit.recipients)}</p>'
-        f"{attachment}<p>{_marked(hit.snippet)}</p></article>"
+        f"{warning}{attachment}<p>{_marked(hit.snippet)}</p></article>"
     )
 
 
@@ -116,6 +121,7 @@ p { margin: 2px 0; }
 .meta { color: var(--muted); font-size: 13px; }
 article { padding: 12px 0; border-bottom: 1px solid var(--line); }
 a { color: var(--accent); }
+.warning { color: #d32f2f; font-weight: 600; }
 mark { background: var(--mark); color: inherit; }
 </style>
 </head>

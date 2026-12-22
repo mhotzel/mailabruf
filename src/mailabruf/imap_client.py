@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Thin read-only wrapper around imaplib.
+"""Thin wrapper around imaplib.
 
 Mailboxes are opened with EXAMINE and messages fetched with BODY.PEEK, so flags
-such as \\Seen are never changed on the server.
+such as \\Seen are never changed on the server. The only command that changes
+anything there is ``Connection.move``.
 """
 
 from __future__ import annotations
@@ -17,11 +18,13 @@ from email.parser import BytesHeaderParser
 from email.utils import parsedate_to_datetime
 
 from mailabruf.config import Account
+from mailabruf.suspicion import HEADER_FIELDS
 
 # UID SEARCH results of large mailboxes can exceed imaplib's default line limit.
 imaplib._MAXLINE = max(imaplib._MAXLINE, 10_000_000)
 
 HEADER_CHUNK = 200
+_FIELDS = " ".join(f.upper() for f in ("Message-ID", "Date", "Subject", *HEADER_FIELDS))
 
 _LIST_RE = re.compile(
     r'^\((?P<flags>[^)]*)\)\s+(?P<delim>NIL|"(?:[^"\\]|\\.)*")\s+(?P<name>.*)$', re.IGNORECASE
@@ -67,6 +70,7 @@ class HeaderInfo:
     uid: int
     message_id: str | None
     received: datetime | None
+    raw: bytes = b""  # the requested header fields
 
 
 class Connection:
@@ -122,7 +126,22 @@ class Connection:
 
     def examine(self, folder: str) -> tuple[int, int]:
         """Open ``folder`` read-only; return (UIDVALIDITY, number of messages)."""
-        data = self._call(f"EXAMINE {folder}", self._client.select, quote(folder), True)
+        return self._open(folder, readonly=True)
+
+    def move(self, folder: str, uidvalidity: int, uids: list[int], target: str) -> None:
+        """Move messages to another folder. Leaves ``folder`` open for writing."""
+        if "MOVE" not in self._client.capabilities:
+            raise ImapError("the server does not support moving messages (MOVE)")
+        current, _ = self._open(folder, readonly=False)
+        if current != uidvalidity:
+            raise ImapError(f"UIDVALIDITY of {folder} changed, nothing moved")
+        for start in range(0, len(uids), HEADER_CHUNK):
+            chunk = ",".join(str(u) for u in uids[start : start + HEADER_CHUNK])
+            self._call("UID MOVE", self._client.uid, "MOVE", chunk, quote(target))
+
+    def _open(self, folder: str, readonly: bool) -> tuple[int, int]:
+        command = "EXAMINE" if readonly else "SELECT"
+        data = self._call(f"{command} {folder}", self._client.select, quote(folder), readonly)
         exists = int(data[0]) if data and data[0] else 0
         _, values = self._client.response("UIDVALIDITY")
         if values and values[0]:
@@ -142,7 +161,7 @@ class Connection:
         return sorted(uids)
 
     def fetch_headers(self, uids: list[int]) -> dict[int, HeaderInfo]:
-        """Message-ID and receive date for the given UIDs of the examined folder."""
+        """Important headers and receive date for the given UIDs of the examined folder."""
         wanted = set(uids)
         result: dict[int, HeaderInfo] = {}
         for start in range(0, len(uids), HEADER_CHUNK):
@@ -152,7 +171,7 @@ class Connection:
                 self._client.uid,
                 "FETCH",
                 chunk,
-                "(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE)])",
+                f"(UID INTERNALDATE BODY.PEEK[HEADER.FIELDS ({_FIELDS})])",
             )
             for meta, literal in iter_fetch_items(data):
                 match = _UID_RE.search(meta)
@@ -284,4 +303,4 @@ def parse_header_info(uid: int, header: bytes, internaldate: datetime | None) ->
             received = parsedate_to_datetime(str(message["Date"]))
         except (TypeError, ValueError, IndexError):
             received = None
-    return HeaderInfo(uid=uid, message_id=message_id, received=received)
+    return HeaderInfo(uid=uid, message_id=message_id, received=received, raw=header)

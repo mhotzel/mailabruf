@@ -25,7 +25,7 @@ INDEX_NAME = "search.db"
 MIN_TERM_LENGTH = 3  # the trigram tokenizer cannot find anything shorter
 PROGRESS_STEP = 100
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 # The trigram tokenizer finds parts of words ("rechnung" in "Stromrechnung").
 _SCHEMA = """
 CREATE TABLE mails (
@@ -34,7 +34,8 @@ CREATE TABLE mails (
     path     TEXT NOT NULL UNIQUE,
     folder   TEXT NOT NULL,
     received TEXT,
-    day      TEXT
+    day      TEXT,
+    suspicion TEXT NOT NULL
 );
 CREATE INDEX idx_mails_account ON mails (account);
 CREATE VIRTUAL TABLE texts USING fts5 (
@@ -63,6 +64,7 @@ class IndexItem:
     subject: str
     sender: str
     recipients: str
+    suspicion: str = ""
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class Filters:
     sender: str | None = None
     since: str | None = None  # first and last day, YYYY-MM-DD
     until: str | None = None
+    suspicious: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,7 @@ class Hit:
     # The following contain MARK_START / MARK_END around matches.
     subject: str
     snippet: str
+    suspicion: str
     attachment: str | None  # name, if the snippet comes from an attachment
 
 
@@ -140,9 +144,14 @@ class SearchIndex:
     def count(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
 
-    def paths(self, account: str) -> set[str]:
-        rows = self._db.execute("SELECT path FROM mails WHERE account = ?", (account,))
-        return {row[0] for row in rows}
+    def paths(self, account: str) -> dict[str, str]:
+        """Indexed files with the reasons why they are suspicious."""
+        rows = self._db.execute("SELECT path, suspicion FROM mails WHERE account = ?", (account,))
+        return dict(rows.fetchall())
+
+    def set_suspicion(self, path: str, suspicion: str) -> None:
+        with self._db:
+            self._db.execute("UPDATE mails SET suspicion = ? WHERE path = ?", (suspicion, path))
 
     def remove(self, paths: Iterable[str]) -> None:
         with self._db:
@@ -158,11 +167,13 @@ class SearchIndex:
         attachments = "\n".join(f"{a.name}\t{a.text}" for a in text.attachments)
         with self._db:
             cursor = self._db.execute(
-                "INSERT INTO mails (account, path, folder, received, day) VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO mails (account, path, folder, received, day, suspicion) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
                     account, str(item.path), item.folder,
                     local.isoformat() if local else None,
                     f"{local:%Y-%m-%d}" if local else None,
+                    item.suspicion,
                 ),
             )
             self._db.execute(
@@ -199,12 +210,14 @@ class SearchIndex:
         if filters.until:
             conditions.append("m.day <= ?")
             values.append(filters.until)
+        if filters.suspicious:
+            conditions.append("m.suspicion <> ''")
         source = f"FROM texts JOIN mails m ON m.id = texts.rowid WHERE {' AND '.join(conditions)}"
 
         total = self._db.execute(f"SELECT COUNT(*) {source}", values).fetchone()[0]
         marks = f"char({ord(MARK_START)}), char({ord(MARK_END)})"
         rows = self._db.execute(
-            f"SELECT m.account, m.folder, m.received, m.path, texts.sender, texts.recipients, "
+            f"SELECT m.account, m.folder, m.received, m.path, m.suspicion, texts.sender, texts.recipients, "
             f"highlight(texts, 0, {marks}), highlight(texts, 3, {marks}), "
             f"highlight(texts, 4, {marks}) {source} "
             f"ORDER BY bm25(texts, {_COLUMN_WEIGHTS}), m.received DESC LIMIT ?",
@@ -219,10 +232,13 @@ def update_index(
     """Add new messages of an account, remove deleted ones; return the number added."""
     with SearchIndex(state_dir / INDEX_NAME) as index:
         known = index.paths(account)
-        current = {str(item.path) for item in items}
-        obsolete = known if rebuild else known - current
-        index.remove(obsolete)
-        known -= obsolete
+        current = {str(item.path): item.suspicion for item in items}
+        index.remove([path for path in known if rebuild or path not in current])
+        if rebuild:
+            known = {}
+        for path, reasons in current.items():
+            if known.get(path, reasons) != reasons:
+                index.set_suspicion(path, reasons)
 
         pending = [item for item in items if str(item.path) not in known]
         added = 0
@@ -264,8 +280,8 @@ def _fold(text: str | None) -> str:
 
 
 def _hit(
-    account: str, folder: str, received: str | None, path: str, sender: str, recipients: str,
-    subject: str, body: str, attachments: str,
+    account: str, folder: str, received: str | None, path: str, suspicion: str, sender: str,
+    recipients: str, subject: str, body: str, attachments: str,
 ) -> Hit:
     eml = Path(path)
     pdf = eml.with_suffix(".pdf")
@@ -278,7 +294,7 @@ def _hit(
         account=account, folder=folder,
         received=datetime.fromisoformat(received) if received else None,
         sender=sender, recipients=recipients, eml=eml, pdf=pdf if pdf.exists() else None,
-        subject=subject, snippet=snippet, attachment=attachment,
+        subject=subject, snippet=snippet, suspicion=suspicion, attachment=attachment,
     )
 
 

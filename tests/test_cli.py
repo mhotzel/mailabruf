@@ -49,7 +49,7 @@ def test_render_reports_failed_pdfs(tmp_path, server, out, capsys, monkeypatch):
     config_dir = setup_config(tmp_path)
     fetch_two_messages(config_dir, server, out)
 
-    def broken(data, target):
+    def broken(*args):
         raise RuntimeError("boom")
 
     monkeypatch.setattr("mailabruf.archive.render_pdf", broken)

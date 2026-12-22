@@ -4,7 +4,7 @@ Lädt alle Nachrichten aus allen Ordnern eines oder mehrerer IMAP-Postfächer (z
 
 Zu jeder Mail legt das Programm zusätzlich eine PDF-Datei mit gleichem Namen an (siehe [PDF-Erzeugung](#pdf-erzeugung)). Außerdem schreibt es pro Postfach eine `index.html` mit allen Mails (siehe [Index](#index-indexhtml)). Diese Datei wird bei jedem Abruf aktualisiert. Mit `mailabruf search` durchsuchst du den vollen Text aller Mails und Anhänge (siehe [Volltextsuche](#volltextsuche)).
 
-- Auf dem Server wird nur gelesen (`EXAMINE` und `BODY.PEEK`). Der Status „gelesen“ ändert sich dadurch nicht.
+- Auf dem Server wird nur gelesen (`EXAMINE` und `BODY.PEEK`). Der Status „gelesen“ ändert sich dadurch nicht. Einzige Ausnahme: Mit `move_spam = true` verschiebt das Programm eindeutigen Spam in den Spam-Ordner (siehe [Spam und Phishing](#spam-und-phishing)). Gelöscht wird auf dem Server nie etwas.
 - Duplikate erkennt das Programm über die IMAP-UID (pro Ordner und `UIDVALIDITY`) und zusätzlich über den `Message-ID`-Header pro Konto. Liegt dieselbe Mail in mehreren Ordnern, wird sie nur einmal gespeichert.
 - Es gibt externe Abhängigkeiten, siehe [Voraussetzungen und Abhängigkeiten](#voraussetzungen-und-abhängigkeiten).
 
@@ -116,6 +116,8 @@ mailabruf render             # offline: fehlende/fehlgeschlagene PDFs erzeugen, 
 mailabruf render --force     # alle PDFs neu erzeugen
 mailabruf search Rechnung    # Volltextsuche in allen Mails und Anhängen
 mailabruf reindex            # offline: Suchindex neu aufbauen
+mailabruf spam               # Protokoll der in den Spam-Ordner verschobenen Mails
+mailabruf fetch --recheck-inbox --dry-run   # auch schon archivierte Mails im Posteingang auf Spam prüfen
 mailabruf -v fetch           # jede gespeicherte Datei ausgeben
 mailabruf -q fetch           # nur Fehler ausgeben (für cron)
 ```
@@ -200,6 +202,7 @@ Neueste Mails stehen oben. Der PDF-Link fehlt, wenn es zu der Mail keine PDF gib
 - Ein Klick auf eine Spaltenüberschrift sortiert die Tabelle, ein zweiter Klick dreht die Reihenfolge um.
 - Das Suchfeld durchsucht alle Spalten, ohne auf Groß- und Kleinschreibung zu achten.
 - Das Auswahlfeld zeigt nur die Mails eines Ordners.
+- Das Kästchen „suspicious only“ zeigt nur Mails mit Warnhinweis.
 - Die Anzeige „x of y messages“ zeigt, wie viele Mails gerade sichtbar sind.
 - Funktioniert offline, im hellen und dunklen Modus und auch in schmalen Fenstern.
 
@@ -227,7 +230,8 @@ Durchsucht werden Betreff, Absender, Empfänger, Mailtext, weitergeleitete Mails
 - Wortteile genügen: `rechnung` findet auch „Stromrechnung“. Groß- und Kleinschreibung und Akzente spielen keine Rolle, `kuhltheke` findet „Kühltheke“ (`kuehltheke` nicht).
 - Ein Suchwort braucht mindestens 3 Zeichen. Kürzere ignoriert das Programm mit einer Warnung.
 - `--ordner` schließt Unterordner ein und erwartet den Namen wie in der `index.html`, z. B. `Archiv/2025`. Es zählt der Ordner, in dem die Mail beim Abruf lag.
-- Die Optionen gibt es auch englisch: `--account`, `--folder`, `--from`, `--since`, `--until`.
+- `--verdacht` zeigt nur Mails mit Warnhinweis (siehe [Spam und Phishing](#spam-und-phishing)).
+- Die Optionen gibt es auch englisch: `--account`, `--folder`, `--from`, `--since`, `--until`, `--suspicious`.
 - Der angezeigte Pfad führt zur PDF der Mail, bei einem Treffer im Anhang zur `.eml`-Datei, die den Anhang enthält.
 - `--open` schreibt die Trefferliste nach `~/.local/state/mailabruf/search.html` (jede Suche überschreibt sie) und öffnet sie. Ohne grafische Sitzung zeigt das Programm nur den Pfad an.
 
@@ -236,6 +240,34 @@ Durchsucht werden Betreff, Absender, Empfänger, Mailtext, weitergeleitete Mails
 **Grenzen:** Bilder und eingescannte PDFs ohne Textebene, kennwortgeschützte Dateien und die alten Formate `.doc`, `.xls` und `.ppt` findet die Suche nur über den Dateinamen. Welche Anhänge sich nicht lesen ließen, zeigt `mailabruf -v reindex`. Pro Anhang werden höchstens 5 Millionen Zeichen aufgenommen, bei Excel zuerst die Texte, dann die Zahlen.
 
 **Datenschutz:** Index und Trefferliste enthalten Mailtexte im Klartext und sind nur für den eigenen Benutzer lesbar (`0600`).
+
+### Spam und Phishing
+
+Das Programm prüft die Kopfzeilen jeder Mail mit wenigen festen Regeln:
+
+| Regel | Einstufung |
+|---|---|
+| Der Anbieter hat die Mail markiert (`X-GEM-Spam-Flag: YES`, `X-RZG-Expurgate: dangerous`, beides Strato) | eindeutig |
+| Getarnter Absendername: unsichtbare Zeichen im Wort oder kyrillische/griechische Buchstaben zwischen lateinischen | eindeutig |
+| Mindestens 6 Ziffern hintereinander in der Absenderdomain | eindeutig |
+| Bekannter Firmenname im Absendernamen, aber eine Freemail-Adresse | eindeutig |
+| Der Anbieter hat SPF, DKIM und DMARC geprüft, und nichts davon wurde bestanden | unsicher |
+
+**Warnhinweis (immer aktiv):** Verdächtige Mails tragen in `index.html` und Suche ein ⚠ mit Begründung. In der PDF steht oben ein roter Hinweis, und Links sind nicht anklickbar (manche PDF-Programme machen ausgeschriebene Adressen trotzdem zu Links). Die `.eml`-Datei bleibt unverändert. Kein Hinweis heißt **nicht**, dass eine Mail harmlos ist: Gut gemachte Mails erkennen diese Regeln nicht.
+
+Alles Weitere schaltest du je Konto in `accounts/<konto>.toml` ein. Der Spam-Ordner muss dafür in `exclude_folders` stehen:
+
+```toml
+move_spam = true
+sync_spam = true
+trusted_senders = ["ich@example.org", "@example.com"]
+```
+
+- **`move_spam`** verschiebt neue Mails mit eindeutigem Befund auf dem Server aus der `INBOX` in den Spam-Ordner, ohne sie herunterzuladen (`UID MOVE`). Unsichere Fälle bleiben liegen. `mailabruf spam` zeigt, was wann warum verschoben wurde. Schiebst du eine Mail zurück, wird sie normal archiviert, ohne Hinweis, und nie wieder verschoben. Mails ohne `Message-ID` bleiben immer liegen.
+- **`mailabruf fetch --recheck-inbox`** prüft einmalig auch Mails in der `INBOX`, die schon archiviert sind. Vorher mit `--dry-run` ansehen.
+- **`sync_spam`** nimmt archivierte Mails aus Ordner, Index und Suche, sobald sie auf dem Server im Spam-Ordner liegen, auch wenn du sie selbst dorthin verschoben hast. Sie kommen in die Quarantäne `<target_dir>/.spam/` und werden dort nach 30 Tagen gelöscht. Schiebst du die Mail in einen abgerufenen Ordner zurück, wird sie neu geladen. Neben der `Message-ID` müssen Absender und Datum übereinstimmen, und es darf keine zweite Kopie in einem anderen Ordner liegen.
+- **`spam_folder`** nennt den Spam-Ordner, falls das Programm ihn nicht selbst findet.
+- **`trusted_senders`** nimmt Adressen oder ganze Domains (`@example.com`) von allen Regeln aus. Das gilt auch für Mails, die diese Adresse nur vortäuschen.
 
 ### Wie erkennt mailabruf bereits abgerufene Mails?
 

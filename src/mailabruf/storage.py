@@ -21,6 +21,11 @@ def display_name(folder: str) -> str:
         return folder
 
 
+def printable(text: str) -> str:
+    """Text of a message without characters that could control the terminal."""
+    return "".join(c if c.isprintable() else " " for c in text)
+
+
 def sanitize_component(part: str) -> str:
     part = _UNSAFE_CHARS.sub("_", part).strip()
     if part in ("", ".", ".."):
