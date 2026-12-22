@@ -2,7 +2,7 @@
 
 Lädt alle Nachrichten aus allen Ordnern eines oder mehrerer IMAP-Postfächer (z. B. Strato) herunter und speichert sie lokal als `.eml`-Dateien. Anhänge bleiben unverändert in der Datei. Bereits geladene Nachrichten merkt sich das Programm lokal und lädt sie nicht erneut.
 
-Zu jeder Mail legt das Programm zusätzlich eine PDF-Datei mit gleichem Namen an (siehe [PDF-Erzeugung](#pdf-erzeugung)). Außerdem schreibt es pro Postfach eine `index.html` mit allen Mails (siehe [Index](#index-indexhtml)). Diese Datei wird bei jedem Abruf aktualisiert.
+Zu jeder Mail legt das Programm zusätzlich eine PDF-Datei mit gleichem Namen an (siehe [PDF-Erzeugung](#pdf-erzeugung)). Außerdem schreibt es pro Postfach eine `index.html` mit allen Mails (siehe [Index](#index-indexhtml)). Diese Datei wird bei jedem Abruf aktualisiert. Mit `mailabruf search` durchsuchst du den vollen Text aller Mails und Anhänge (siehe [Volltextsuche](#volltextsuche)).
 
 - Auf dem Server wird nur gelesen (`EXAMINE` und `BODY.PEEK`). Der Status „gelesen“ ändert sich dadurch nicht.
 - Duplikate erkennt das Programm über die IMAP-UID (pro Ordner und `UIDVALIDITY`) und zusätzlich über den `Message-ID`-Header pro Konto. Liegt dieselbe Mail in mehreren Ordnern, wird sie nur einmal gespeichert.
@@ -18,6 +18,7 @@ Abruf und Ablage der Mails (IMAP, `.eml`, SQLite, Konfiguration) kommen allein m
 | Python-Paket | [WeasyPrint](https://weasyprint.org/) ≥ 70 | HTML → PDF |
 | Python-Pakete (von WeasyPrint) | `pydyf`, `tinycss2`, `cssselect2`, `tinyhtml5`, `fonttools`, `pillow`, `pyphen`, `cffi` | PDF-Ausgabe, CSS, HTML-Parser, Schriften, Bilder |
 | Systembibliotheken | Pango (≥ 1.44) mit HarfBuzz, Fontconfig | Textsatz und Schriften; WeasyPrint lädt sie über `cffi` |
+| Programm (optional) | `pdftotext` aus Poppler | Volltextsuche in PDF-Anhängen |
 | Schriften | beliebige installierte Systemschriften | Darstellung in den PDFs |
 | nur Entwicklung | `pytest`, `pypdf` | Tests; `pypdf` liest den Text der erzeugten PDFs aus |
 
@@ -31,6 +32,8 @@ Auf einem Fedora-Desktop sind die Bibliotheken normalerweise schon vorhanden. Fe
 sudo dnf install pango                      # Fedora
 sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core   # Debian/Ubuntu
 ```
+
+Für die Suche in PDF-Anhängen kommt `pdftotext` dazu: `sudo dnf install poppler-utils` (Fedora) bzw. `sudo apt install poppler-utils` (Debian/Ubuntu), unter macOS `brew install poppler`.
 
 Mehr ist unter Linux nicht nötig. Die Bibliotheken liegen in den Standardpfaden und werden dort gefunden.
 
@@ -111,6 +114,8 @@ mailabruf fetch firma        # nur ein Konto
 mailabruf status             # was lokal schon gespeichert ist
 mailabruf render             # offline: fehlende/fehlgeschlagene PDFs erzeugen, index.html neu schreiben
 mailabruf render --force     # alle PDFs neu erzeugen
+mailabruf search Rechnung    # Volltextsuche in allen Mails und Anhängen
+mailabruf reindex            # offline: Suchindex neu aufbauen
 mailabruf -v fetch           # jede gespeicherte Datei ausgeben
 mailabruf -q fetch           # nur Fehler ausgeben (für cron)
 ```
@@ -205,6 +210,32 @@ Neueste Mails stehen oben. Der PDF-Link fehlt, wenn es zu der Mail keine PDF gib
 **Datenschutz:** Die Datei enthält Betreff, Absender und Empfänger aller Mails. Wie alle Dateien des Archivs ist sie deshalb nur für den eigenen Benutzer lesbar (`0600`).
 
 Die Beschriftungen von Index und PDF-Kopf sind wie die übrige Programmausgabe englisch.
+
+### Volltextsuche
+
+```sh
+mailabruf search Kühltheke Angebot                 # beide Wörter, egal wo in der Mail
+mailabruf search '"neue Kühltheke"'                # genau diese Wortfolge
+mailabruf search Rechnung --konto privat --ordner Bestellungen --von zendure
+mailabruf search Inventur --seit 01.01.2026 --bis 2026-03-31 --limit 50
+mailabruf search Inventur --open                   # Trefferliste im Browser
+```
+
+Durchsucht werden Betreff, Absender, Empfänger, Mailtext, weitergeleitete Mails, die Namen aller Anhänge und der Inhalt von PDF-, Word-, Excel-, PowerPoint- und Textanhängen (`.docx`, `.xlsx`, `.pptx`, `.txt`, `.csv`, `.ics`).
+
+- Eine Mail muss **alle** Suchwörter enthalten. Die besten Treffer stehen oben, Treffer im Betreff zählen am meisten.
+- Wortteile genügen: `rechnung` findet auch „Stromrechnung“. Groß- und Kleinschreibung und Akzente spielen keine Rolle, `kuhltheke` findet „Kühltheke“ (`kuehltheke` nicht).
+- Ein Suchwort braucht mindestens 3 Zeichen. Kürzere ignoriert das Programm mit einer Warnung.
+- `--ordner` schließt Unterordner ein und erwartet den Namen wie in der `index.html`, z. B. `Archiv/2025`. Es zählt der Ordner, in dem die Mail beim Abruf lag.
+- Die Optionen gibt es auch englisch: `--account`, `--folder`, `--from`, `--since`, `--until`.
+- Der angezeigte Pfad führt zur PDF der Mail, bei einem Treffer im Anhang zur `.eml`-Datei, die den Anhang enthält.
+- `--open` schreibt die Trefferliste nach `~/.local/state/mailabruf/search.html` (jede Suche überschreibt sie) und öffnet sie. Ohne grafische Sitzung zeigt das Programm nur den Pfad an.
+
+**Index:** Alle Konten teilen sich die Datei `~/.local/state/mailabruf/search.db` (SQLite FTS5 mit Trigrammen, braucht SQLite ≥ 3.45). Jeder `fetch` und `render` nimmt neue Mails auf und entfernt solche, deren `.eml`-Datei gelöscht wurde. Du kannst die Datei jederzeit löschen, der nächste Lauf baut sie neu auf. Einmaliges Einlesen von 2.200 Mails dauerte gut eine Minute, der Index belegt dafür 115 MB.
+
+**Grenzen:** Bilder und eingescannte PDFs ohne Textebene, kennwortgeschützte Dateien und die alten Formate `.doc`, `.xls` und `.ppt` findet die Suche nur über den Dateinamen. Welche Anhänge sich nicht lesen ließen, zeigt `mailabruf -v reindex`. Pro Anhang werden höchstens 5 Millionen Zeichen aufgenommen, bei Excel zuerst die Texte, dann die Zahlen.
+
+**Datenschutz:** Index und Trefferliste enthalten Mailtexte im Klartext und sind nur für den eigenen Benutzer lesbar (`0600`).
 
 ### Wie erkennt mailabruf bereits abgerufene Mails?
 

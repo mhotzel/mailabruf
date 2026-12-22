@@ -9,10 +9,11 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-from mailabruf import mailinfo, storage
-from mailabruf.archive import ArchiveResult, update_archive
+from mailabruf import mailinfo, search, storage
+from mailabruf.archive import ArchiveResult, folder_label, update_archive
 from mailabruf.config import Account
 from mailabruf.imap_client import Connection, ConnectionLost, Folder, ImapError
 from mailabruf.output import Output
@@ -35,6 +36,7 @@ class AccountResult:
     locked: bool = False
     seconds: float = 0.0
     archive: ArchiveResult | None = None
+    indexed: int = 0  # messages added to the search index
 
     @property
     def new(self) -> int:
@@ -81,7 +83,7 @@ def fetch_account(
     dry_run: bool = False,
     connection_factory: Callable[[Account], Connection] = Connection,
 ) -> AccountResult:
-    """Download new messages, then create missing PDFs and rewrite index.html."""
+    """Download new messages, then update PDFs, index.html and the search index."""
     result = AccountResult(account.name)
     started = time.monotonic()
     with account_lock(state_dir, account) as acquired:
@@ -104,6 +106,7 @@ def fetch_account(
                 # Runs without a connection, also after IMAP errors.
                 if not dry_run:
                     result.archive = update_archive(account, state, out)
+                    _update_search(account, state, state_dir, out, result)
         except (OSError, sqlite3.Error) as exc:
             result.error = f"local error: {exc}"
         finally:
@@ -114,7 +117,7 @@ def fetch_account(
 def rebuild_account(
     account: Account, state_dir: Path, out: Output, *, force: bool = False
 ) -> AccountResult:
-    """Offline: retry failed PDFs (or re-render all with ``force``) and rewrite index.html."""
+    """Offline: retry failed PDFs (or re-render all with ``force``), update both indexes."""
     result = AccountResult(account.name)
     started = time.monotonic()
     with account_lock(state_dir, account) as acquired:
@@ -126,11 +129,58 @@ def rebuild_account(
                 result.archive = update_archive(
                     account, state, out, retry_failed=True, force=force
                 )
+                _update_search(account, state, state_dir, out, result)
         except (OSError, sqlite3.Error) as exc:
             result.error = f"local error: {exc}"
         finally:
             result.seconds = time.monotonic() - started
     return result
+
+
+def reindex_account(account: Account, state_dir: Path, out: Output) -> AccountResult:
+    """Offline: read all messages again and rebuild their part of the search index."""
+    result = AccountResult(account.name)
+    started = time.monotonic()
+    with account_lock(state_dir, account) as acquired:
+        if not acquired:
+            result.locked = True
+            return result
+        try:
+            with State(state_dir / f"{account.name}.sqlite3") as state:
+                _update_search(account, state, state_dir, out, result, rebuild=True)
+        except (OSError, sqlite3.Error) as exc:
+            result.error = f"local error: {exc}"
+        finally:
+            result.seconds = time.monotonic() - started
+    return result
+
+
+def _update_search(
+    account: Account,
+    state: State,
+    state_dir: Path,
+    out: Output,
+    result: AccountResult,
+    *,
+    rebuild: bool = False,
+) -> None:
+    items = [
+        search.IndexItem(
+            path=Path(m.path),
+            folder=folder_label(account, m),
+            received=datetime.fromisoformat(m.received) if m.received else None,
+            subject=m.subject or "",
+            sender=m.sender or "",
+            recipients=m.recipients or "",
+        )
+        for m in state.saved_messages()
+        if Path(m.path).exists()
+    ]
+    try:
+        result.indexed = search.update_index(state_dir, account.name, items, out, rebuild=rebuild)
+    except (OSError, sqlite3.Error) as exc:
+        message = f"search index: {exc}"
+        result.error = f"{result.error}; {message}" if result.error else message
 
 
 def _excluded(account: Account, folder: Folder) -> bool:

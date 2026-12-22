@@ -115,16 +115,20 @@ def _backfill_summaries(state: State, out: Output) -> None:
         state.set_summary(key, storage.received_from_filename(eml.name), summary)
 
 
+def folder_label(account: Account, message: SavedMessage) -> str:
+    """Folder as shown to the user, subfolders separated by "/"."""
+    try:
+        return Path(message.path).parent.relative_to(account.target_dir).as_posix()
+    except ValueError:
+        return storage.display_name(message.folder)
+
+
 def _index_entry(account: Account, message: SavedMessage) -> IndexEntry:
     eml = Path(message.path)
     pdf = eml.with_suffix(".pdf")
-    try:
-        folder = eml.parent.relative_to(account.target_dir).as_posix()
-    except ValueError:
-        folder = storage.display_name(message.folder)
     return IndexEntry(
         received=datetime.fromisoformat(message.received) if message.received else None,
-        folder=folder,
+        folder=folder_label(account, message),
         subject=message.subject or "",
         sender=message.sender or "",
         recipients=message.recipients or "",

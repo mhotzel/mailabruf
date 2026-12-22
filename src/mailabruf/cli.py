@@ -4,12 +4,21 @@
 from __future__ import annotations
 
 import argparse
+import sqlite3
+import sys
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
-from mailabruf import __version__, storage
+from mailabruf import __version__, results, search, storage
 from mailabruf.config import Config, ConfigError, default_config_dir, load_config
-from mailabruf.fetcher import AccountResult, fetch_account, format_counts, rebuild_account
+from mailabruf.fetcher import (
+    AccountResult,
+    fetch_account,
+    format_counts,
+    rebuild_account,
+    reindex_account,
+)
 from mailabruf.imap_client import Connection, ImapError
 from mailabruf.output import Output
 from mailabruf.state import State
@@ -50,11 +59,31 @@ def build_parser() -> argparse.ArgumentParser:
     folders.set_defaults(func=cmd_folders)
 
     render = commands.add_parser(
-        "render", help="offline: create missing or failed PDFs and rewrite index.html"
+        "render", help="offline: create missing or failed PDFs, update index.html and search index"
     )
     render.add_argument("accounts", nargs="*", metavar="ACCOUNT", help="default: all enabled accounts")
     render.add_argument("--force", action="store_true", help="re-create all PDFs")
     render.set_defaults(func=cmd_render)
+
+    find = commands.add_parser(
+        "search",
+        help="full-text search over all saved messages and their attachments",
+        description="Finds messages that contain all WORDs, also as part of longer words. "
+        "Use '\"two words\"' (with both kinds of quotes) for a phrase.",
+    )
+    find.add_argument("query", nargs="+", metavar="WORD", help="at least 3 characters")
+    find.add_argument("--account", "--konto", metavar="ACCOUNT", help="only this account")
+    find.add_argument("--folder", "--ordner", metavar="FOLDER", help="only this folder and its subfolders")
+    find.add_argument("--from", "--von", dest="sender", metavar="TEXT", help="sender contains TEXT")
+    find.add_argument("--since", "--seit", type=_day, metavar="DAY", help="YYYY-MM-DD or DD.MM.YYYY")
+    find.add_argument("--until", "--bis", type=_day, metavar="DAY", help="up to and including DAY")
+    find.add_argument("--limit", type=_positive, default=20, metavar="N", help="default: %(default)s")
+    find.add_argument("--open", action="store_true", help="show the matches in the browser")
+    find.set_defaults(func=cmd_search)
+
+    reindex = commands.add_parser("reindex", help="offline: rebuild the search index")
+    reindex.add_argument("accounts", nargs="*", metavar="ACCOUNT", help="default: all enabled accounts")
+    reindex.set_defaults(func=cmd_reindex)
 
     status = commands.add_parser("status", help="show what has been downloaded so far")
     status.add_argument("accounts", nargs="*", metavar="ACCOUNT", help="default: all enabled accounts")
@@ -64,6 +93,21 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("accounts", nargs="*", metavar="ACCOUNT", help="default: all enabled accounts")
     check.set_defaults(func=cmd_check)
     return parser
+
+
+def _day(text: str) -> str:
+    for pattern in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            return f"{datetime.strptime(text, pattern):%Y-%m-%d}"
+        except ValueError:
+            continue
+    raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD or DD.MM.YYYY): {text}")
+
+
+def _positive(text: str) -> int:
+    if not text.isdecimal() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"not a positive number: {text}")
+    return int(text)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -124,6 +168,62 @@ def cmd_render(config: Config, args: argparse.Namespace, out: Output) -> int:
         failed = failed or result.failed
         _report_archive(result, out, always=True)
     return EXIT_PARTIAL if failed else EXIT_OK
+
+
+def cmd_reindex(config: Config, args: argparse.Namespace, out: Output) -> int:
+    failed = False
+    for account in config.select(args.accounts):
+        if not (config.state_dir / f"{account.name}.sqlite3").exists():
+            out.info(f"[{account.name}] nothing downloaded yet")
+            continue
+        result = reindex_account(account, config.state_dir, out)
+        if result.locked:
+            out.warning(f"[{account.name}] skipped: another mailabruf run is active for this account")
+            continue
+        if result.error:
+            out.error(f"[{account.name}] {result.error}")
+            failed = True
+            continue
+        out.info(f"[{account.name}] search index: {result.indexed} messages ({result.seconds:.1f}s)")
+    return EXIT_PARTIAL if failed else EXIT_OK
+
+
+def cmd_search(config: Config, args: argparse.Namespace, out: Output) -> int:
+    if args.account:
+        config.select([args.account])  # reject unknown names
+    path = config.state_dir / search.INDEX_NAME
+    if not path.exists():
+        out.error("no search index yet, create it with: mailabruf reindex")
+        return EXIT_PARTIAL
+    query = " ".join(args.query)
+    filters = search.Filters(args.account, args.folder, args.sender, args.since, args.until)
+    try:
+        with search.SearchIndex(path) as index:
+            if not index.count():
+                out.error("the search index is empty, fill it with: mailabruf reindex")
+                return EXIT_PARTIAL
+            result = index.search(query, filters, args.limit)
+    except search.SearchError as exc:
+        out.error(str(exc))
+        return EXIT_CONFIG
+    except sqlite3.Error as exc:
+        out.error(f"search index: {exc}")
+        return EXIT_PARTIAL
+    if result.ignored_terms:
+        out.warning(
+            f"ignored, shorter than {search.MIN_TERM_LENGTH} characters: "
+            f"{', '.join(result.ignored_terms)}"
+        )
+
+    color = sys.stdout.isatty()
+    for number, hit in enumerate(result.hits, 1):
+        out.info(results.format_hit(number, hit, color) + "\n")
+    out.info(results.count_line(result))
+    if args.open and result.hits:
+        page = results.write_page(config.state_dir, query, result)
+        opened = results.open_page(page)
+        out.info(f"{'opened' if opened else 'no browser available, open this file'}: {page}")
+    return EXIT_OK
 
 
 def _report_archive(result: AccountResult, out: Output, always: bool = False) -> None:
